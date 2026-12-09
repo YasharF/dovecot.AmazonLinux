@@ -103,6 +103,10 @@ else
     echo "repo_gpgcheck is off for $DISTRO; the metadata signature is not checked"
 fi
 
-# The binary is the version its package claims.
-[ "$(dovecot --version | cut -d' ' -f1)" = "$(rpm -q --qf '%{version}' dovecot)" ]
+# The binary is the version its package claims. Dovecot may add a build
+# suffix, as in "2.4.5-2 (hash)".
+case "$(dovecot --version)" in
+    "$(rpm -q --qf '%{version}' dovecot)"[\ -]*) ;;
+    *) echo "dovecot --version says $(dovecot --version), not $(rpm -q --qf '%{version}' dovecot)"; exit 1 ;;
+esac
 echo "installed $got from $ID"

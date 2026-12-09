@@ -35,7 +35,7 @@ The first `dnf` command asks you to accept the signing key.
 | AL2023 | [`RPM-GPG-KEY-yasharf-al2023`](https://yasharf.github.io/dovecot.AmazonLinux/RPM-GPG-KEY-yasharf-al2023), RSA-4096, fingerprint `777625EB8DD729DED69AFAE51AC59EAA21B89A3C` | yes | yes |
 | AL2027 | [`RPM-GPG-KEY-yasharf-al2027`](https://yasharf.github.io/dovecot.AmazonLinux/RPM-GPG-KEY-yasharf-al2027), post-quantum ML-DSA-65+Ed25519 (OpenPGP v6) | yes | not yet |
 
-AL2027's `rpm` and `dnf` check post-quantum package signatures. Its `dnf` can't yet check a post-quantum signature on the repository metadata ([librepo#433](https://github.com/rpm-software-management/librepo/issues/433)), so the AL2027 `.repo` files set `repo_gpgcheck=0` for now. The metadata is signed anyway, so turning the check on later needs no change here beyond the `.repo` files.
+AL2027's `rpm` and `dnf` check post-quantum package signatures. Its `dnf` can't yet check a post-quantum signature on the repository metadata ([librepo#433](https://github.com/rpm-software-management/librepo/issues/433)), so the AL2027 `.repo` files set `repo_gpgcheck=0` for now. The metadata is signed anyway, so turning the check on later needs no change here beyond the `.repo` files (workaround [`al2027-repo-gpgcheck-off`](WORKAROUNDS.md#al2027-repo-gpgcheck-off)).
 
 AL2023's `rpm` can't check anything newer than RSA, so AL2023 keeps an RSA key. The same keys sign [Postfix for Amazon Linux](https://github.com/YasharF/postfix.AmazonLinux).
 
@@ -87,6 +87,8 @@ Four GitHub Actions workflows run in a chain:
 | `verify.yml` | Installs the RPMs in a clean container, starts Dovecot, and runs `imaptest` over TLS, searches through Xapian, LMTP delivery with a Sieve script, ManageSieve, and SNI certificate selection. |
 | `publish.yml` | Signs the RPMs and the metadata, installs from the assembled repository before uploading, uploads, and installs again from the live site. If that fails, the distribution's upload is reverted and the next `watch.yml` run rebuilds it. |
 
+Dependabot proposes updates to the actions the workflows use. The container images and runner labels are in `policy.json`.
+
 A failure for one Amazon Linux release, Dovecot series or architecture doesn't stop the others. A release is published only when it verified on every architecture it was built for.
 
 ### policy.json
@@ -104,17 +106,18 @@ Edited by hand. Watch reads it every day.
 | `distros.<name>.eol_cycle` | The release's name at [endoflife.date](https://endoflife.date/amazon-linux), for the release dates Watch reports |
 | `distros.<name>.signer` | `gpg` (classic key) or `sq` (post-quantum key) |
 | `distros.<name>.repo_gpgcheck` | Whether the `.repo` files ask `dnf` to check the metadata signature |
+| `runners` | The GitHub runner for each architecture |
 
 ### Changes to the upstream specs
 
-The Dovecot sources are not touched, and the Sieve spec is used unedited.
+The Dovecot sources are not touched, and the Sieve spec is used unedited. Every change is a workaround; [WORKAROUNDS.md](WORKAROUNDS.md) says where each is marked in the code, and when and how to remove it.
 
-| Release | Source RPMs | Change | Why |
-|---|---|---|---|
-| both | | [`build/mariadb-devel-stub.spec`](build/mariadb-devel-stub.spec), a build-only package | The core spec has `BuildRequires: mariadb-devel`, which Amazon Linux has no package for. The stub provides the name and pulls in `mariadb-connector-c-devel`, which ships the same headers, so the spec stays unedited. |
-| AL2023 | RHEL 9 | Three `sed` lines turn off libunwind in the core spec | AL2023's libunwind can't unwind here, and it exports a `backtrace` symbol that shadows glibc's, which breaks both of Dovecot's backtrace paths and `make check`. libunwind is used for crash backtraces only. |
-| AL2027 | RHEL 10 | None to the specs. `AUTOPOINT="autopoint --force"` in the build environment | AL2027's gettext won't replace the tarball's older `build-aux/config.rpath` unless forced. |
-| AL2027 | RHEL 10 | `--define "_use_weak_usergroup_deps 1"` | AL2027's `rpm` turns files owned by the `dovecot` user into a hard requirement on `user(dovecot)`. The spec creates its users in `%pre` and ships no `sysusers.d` file, so nothing provides it and the packages couldn't be installed. |
+| Release | Source RPMs | Change | Why | Workaround |
+|---|---|---|---|---|
+| both | | [`build/mariadb-devel-stub.spec`](build/mariadb-devel-stub.spec), a build-only package | The core spec has `BuildRequires: mariadb-devel`, which Amazon Linux has no package for. The stub provides the name and pulls in `mariadb-connector-c-devel`, which ships the same headers, so the spec stays unedited. | [`mariadb-devel-stub`](WORKAROUNDS.md#mariadb-devel-stub) |
+| AL2023 | RHEL 9 | Three `sed` lines turn off libunwind in the core spec | AL2023's libunwind can't unwind here, and it exports a `backtrace` symbol that shadows glibc's, which breaks both of Dovecot's backtrace paths and `make check`. libunwind is used for crash backtraces only. | [`al2023-no-libunwind`](WORKAROUNDS.md#al2023-no-libunwind) |
+| AL2027 | RHEL 10 | None to the specs. `AUTOPOINT="autopoint --force"` in the build environment | AL2027's gettext won't replace the tarball's older `build-aux/config.rpath` unless forced. | [`al2027-autopoint-force`](WORKAROUNDS.md#al2027-autopoint-force) |
+| AL2027 | RHEL 10 | `--define "_use_weak_usergroup_deps 1"` | AL2027's `rpm` turns files owned by the `dovecot` user into a hard requirement on `user(dovecot)`. The spec creates its users in `%pre` and ships no `sysusers.d` file, so nothing provides it and the packages couldn't be installed. | [`al2027-weak-usergroup-deps`](WORKAROUNDS.md#al2027-weak-usergroup-deps) |
 
 ## Running it
 
@@ -129,7 +132,7 @@ Each Amazon Linux release has its own key, shared with [Postfix for Amazon Linux
 | `AL2027_SIGNING_KEY` | ASCII-armored ML-DSA-65+Ed25519 secret key, for sq |
 | `AL2027_SIGNING_PASSPHRASE` | Its passphrase |
 
-[`build/new-al2027-key.sh`](build/new-al2027-key.sh) makes the AL2027 key; see the Postfix repository's README for how to run it. AL2027 has no package that makes post-quantum signatures, so signing uses `sq` from Fedora 44's `sequoia-sq` package, fetched from Fedora's build system and pinned by its SHA-256 in [`build/fetch-sq.sh`](build/fetch-sq.sh). It's unpacked, not installed.
+[`build/new-al2027-key.sh`](build/new-al2027-key.sh) makes the AL2027 key; see the Postfix repository's README for how to run it. AL2027 has no package that makes post-quantum signatures, so signing uses `sq` from Fedora 44's `sequoia-sq` package, fetched from Fedora's build system and pinned by its SHA-256 in [`build/fetch-sq.sh`](build/fetch-sq.sh). It's unpacked, not installed. This is workaround [`sq-from-fedora`](WORKAROUNDS.md#sq-from-fedora), which says how to swap in AL2027's own `sq` once it has one.
 
 ### GitHub Pages
 

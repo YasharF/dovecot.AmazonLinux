@@ -1,3 +1,5 @@
+# WORKAROUND(mariadb-devel-stub): this whole file. See WORKAROUNDS.md.
+#
 # Build-environment plumbing. Never published.
 #
 # The Dovecot project's RHEL spec has `BuildRequires: mariadb-devel`, which

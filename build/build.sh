@@ -22,19 +22,16 @@ LOGS=$PWD/out/test-logs
 WORK=${DOVECOT_BUILD_WORK:-/var/tmp/dovecot-build}
 TOP=$WORK/rpmbuild
 
-# Per release. Each change is explained where it is applied below.
+# The Amazon Linux release being built for. Each WORKAROUND block below says
+# which releases it applies to; WORKAROUNDS.md says when each one can go.
 AMZN=$(rpm -E '%{?amzn}')
 [ -n "$AMZN" ] || AMZN=$(. /etc/os-release && echo "$VERSION_ID")
-DEFS=()
 case $AMZN in
-    2023) WITHOUT_LIBUNWIND=1 ;;
-    2027)
-        WITHOUT_LIBUNWIND=0
-        export AUTOPOINT='autopoint --force'
-        DEFS+=(--define '_use_weak_usergroup_deps 1')
-        ;;
+    2023|2027) ;;
     *) echo "no build settings for Amazon Linux '$AMZN'"; exit 1 ;;
 esac
+# Extra rpmbuild options, from the WORKAROUND blocks.
+DEFS=()
 
 # No curl here: the image ships curl-minimal, and asking for curl conflicts with it.
 dnf -y install rpm-build 'dnf-command(builddep)' spal-release \
@@ -61,12 +58,13 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 chown builder "$WORK"
 
-# Amazon Linux has no package named mariadb-devel. mariadb-connector-c-devel
-# ships the same headers, so the stub provides the name and the spec's
-# BuildRequires stays as it is.
+# WORKAROUND(mariadb-devel-stub), all releases: the spec build-requires
+# mariadb-devel, which Amazon Linux has no package for. The stub provides the
+# name and pulls in mariadb-connector-c-devel, which ships the same headers.
 install -o builder "$HERE/mariadb-devel-stub.spec" "$WORK/"
 build rpmbuild -bb --define "_topdir $TOP" "$WORK/mariadb-devel-stub.spec"
 dnf -y install "$TOP"/RPMS/noarch/mariadb-devel-compat-*.rpm
+# END WORKAROUND(mariadb-devel-stub)
 
 curl -fsS --retry 5 --retry-delay 5 --retry-all-errors -o "$WORK/dovecot-$V-$R.src.rpm" "$BASE/dovecot-$V-$R.src.rpm"
 curl -fsS --retry 5 --retry-delay 5 --retry-all-errors -o "$WORK/dovecot-sieve-$V-$R.src.rpm" "$BASE/dovecot-sieve-$V-$R.src.rpm"
@@ -74,26 +72,36 @@ chown builder "$WORK"/*.src.rpm
 
 build rpm -i --define "_topdir $TOP" "$WORK/dovecot-$V-$R.src.rpm"
 
-# AL2023 only. Its libunwind cannot unwind here, and libunwind.so exports a
-# `backtrace` symbol that shadows glibc's working one, so linking it breaks
-# both of dovecot's backtrace paths and make check dies in test-backtrace.
-# libunwind is used by src/lib/backtrace-string.c and nothing else, for crash
-# backtraces only. Without it, make check passes. AL2027's libunwind works.
-if [ "$WITHOUT_LIBUNWIND" = 1 ]; then
+# WORKAROUND(al2023-no-libunwind), AL2023: its libunwind cannot unwind here,
+# and libunwind.so exports a `backtrace` symbol that shadows glibc's working
+# one, so linking it breaks both of dovecot's backtrace paths and make check
+# dies in test-backtrace. libunwind is used for crash backtraces only. The one
+# edit to the spec.
+if [ "$AMZN" = 2023 ]; then
 	sed -i -e 's/--with-libunwind /--without-libunwind /' \
 		-e '/^BuildRequires: libunwind-devel$/d' \
 		-e '/^Requires: libunwind$/d' "$TOP/SPECS/dovecot.spec"
 	grep -q -- '--without-libunwind' "$TOP/SPECS/dovecot.spec"
 fi
+# END WORKAROUND(al2023-no-libunwind)
 
-# AL2027 only, in DEFS and AUTOPOINT above:
-# - The spec's autoreconf runs autopoint, and AL2027's gettext will not replace
-#   the tarball's older build-aux/config.rpath unless forced. autoreconf runs
-#   $AUTOPOINT in its place, so the spec stays as it is.
-# - AL2027's rpm turns files owned by the dovecot user into a hard requirement
-#   on user(dovecot) and group(dovecot). The spec creates them with useradd in
-#   %pre and ships no sysusers.d file, so nothing provides them and the
-#   packages can't be installed. _use_weak_usergroup_deps makes them weak.
+# WORKAROUND(al2027-autopoint-force), AL2027: the spec's autoreconf runs
+# autopoint, and AL2027's gettext will not replace the tarball's older
+# build-aux/config.rpath unless forced. autoreconf runs $AUTOPOINT instead.
+if [ "$AMZN" = 2027 ]; then
+	export AUTOPOINT='autopoint --force'
+fi
+# END WORKAROUND(al2027-autopoint-force)
+
+# WORKAROUND(al2027-weak-usergroup-deps), AL2027: its rpm turns files owned
+# by the dovecot user into a hard requirement on user(dovecot) and
+# group(dovecot). The spec creates them with useradd in %pre and ships no
+# sysusers.d file, so nothing provides them and the packages can't be
+# installed. This makes the requirements weak.
+if [ "$AMZN" = 2027 ]; then
+	DEFS+=(--define '_use_weak_usergroup_deps 1')
+fi
+# END WORKAROUND(al2027-weak-usergroup-deps)
 
 dnf -y builddep "$TOP/SPECS/dovecot.spec"
 build rpmbuild -ba --define "_topdir $TOP" "${DEFS[@]}" "$TOP/SPECS/dovecot.spec"

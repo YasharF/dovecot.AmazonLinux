@@ -118,6 +118,7 @@ The Dovecot sources are not touched, and the Sieve spec is used unedited. Every 
 | AL2023 | RHEL 9 | Three `sed` lines turn off libunwind in the core spec | AL2023's libunwind can't unwind here, and it exports a `backtrace` symbol that shadows glibc's, which breaks both of Dovecot's backtrace paths and `make check`. libunwind is used for crash backtraces only. | [`al2023-no-libunwind`](WORKAROUNDS.md#al2023-no-libunwind) |
 | AL2027 | RHEL 10 | None to the specs. `AUTOPOINT="autopoint --force"` in the build environment | AL2027's gettext won't replace the tarball's older `build-aux/config.rpath` unless forced. | [`al2027-autopoint-force`](WORKAROUNDS.md#al2027-autopoint-force) |
 | AL2027 | RHEL 10 | `--define "_use_weak_usergroup_deps 1"` | AL2027's `rpm` turns files owned by the `dovecot` user into a hard requirement on `user(dovecot)`. The spec creates its users in `%pre` and ships no `sysusers.d` file, so nothing provides it and the packages couldn't be installed. | [`al2027-weak-usergroup-deps`](WORKAROUNDS.md#al2027-weak-usergroup-deps) |
+| AL2027 | RHEL 10 | `systemd` installed before the build | The spec build-requires `systemd-devel`, but AL2027 ships `systemd.pc`, which `configure` reads, in the `systemd` package | [`al2027-systemd-pc`](WORKAROUNDS.md#al2027-systemd-pc) |
 
 ## Running it
 

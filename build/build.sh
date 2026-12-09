@@ -105,6 +105,14 @@ if [ "$AMZN" = 2027 ]; then
 fi
 # END WORKAROUND(al2027-weak-usergroup-deps)
 
+# WORKAROUND(al2027-systemd-pc), AL2027: configure finds the systemd unit
+# directory through systemd.pc. The spec build-requires systemd-devel, which
+# carries it on RHEL, but AL2027 ships systemd.pc in the systemd package.
+if [ "$AMZN" = 2027 ]; then
+	dnf -y install systemd
+fi
+# END WORKAROUND(al2027-systemd-pc)
+
 dnf -y builddep "$TOP/SPECS/dovecot.spec"
 build rpmbuild -ba --define "_topdir $TOP" "${DEFS[@]}" "$TOP/SPECS/dovecot.spec"
 

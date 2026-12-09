@@ -14,6 +14,7 @@ git grep -n 'WORKAROUND(sq-from-fedora)'
 | [`al2023-no-libunwind`](#al2023-no-libunwind) | AL2023 builds | Builds without libunwind; the one edit to a spec | AL2023 is no longer built |
 | [`al2027-autopoint-force`](#al2027-autopoint-force) | AL2027 builds | `AUTOPOINT="autopoint --force"` in the build environment | Dovecot's spec runs `autoreconf -fi`, or its tarball's `config.rpath` is current |
 | [`al2027-weak-usergroup-deps`](#al2027-weak-usergroup-deps) | AL2027 builds | `--define "_use_weak_usergroup_deps 1"` | Dovecot's spec ships a `sysusers.d` file |
+| [`al2027-systemd-pc`](#al2027-systemd-pc) | AL2027 builds | Installs `systemd` before the build, for `systemd.pc` | Dovecot's spec build-requires `pkgconfig(systemd)` |
 | [`verify-no-fts-autoindex`](#verify-no-fts-autoindex) | Tests only | The test config turns `fts_autoindex` off | Dovecot fixes the flatcurve lock-order deadlock |
 | [`verify-lmtp-without-imaptest`](#verify-lmtp-without-imaptest) | Tests only | LMTP delivery is tested with a small Python client instead of `imaptest`'s profile mode | `imaptest`'s profile mode stops panicking |
 
@@ -102,6 +103,16 @@ Keep this in the other repository too.
 **Where.** The marked block in `build/build.sh`, which adds to `DEFS`, passed to both `rpmbuild` calls.
 
 **Remove when** Dovecot's spec ships a `sysusers.d` file (the packages then provide `user(dovecot)` themselves): after a build without it, `rpm -qp --provides dovecot-*.rpm | grep 'user(dovecot)'` finds it.
+
+**Swap it out.** Delete the marked block.
+
+## al2027-systemd-pc
+
+**Why.** Dovecot's `configure` finds the systemd unit directory through `pkg-config systemd`. The spec build-requires `systemd-devel`, which carries `systemd.pc` on RHEL. AL2027, like Fedora, ships `systemd.pc` in the `systemd` package itself, which a bare AL2027 container doesn't have, so `configure` stops with "Cannot determine where to put systemd files".
+
+**Where.** The marked block in `build/build.sh`. It installs a build dependency; the spec is unedited.
+
+**Remove when** `dnf builddep` on the core source RPM pulls `systemd` in by itself on AL2027: the spec build-requires `pkgconfig(systemd)` or `systemd`.
 
 **Swap it out.** Delete the marked block.
 

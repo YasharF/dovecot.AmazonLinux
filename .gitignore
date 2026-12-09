@@ -1,0 +1,10 @@
+# Build output: RPMs and make check's test logs.
+/out/
+
+# Signing key material never belongs in the repository.
+*.asc
+secret*
+*passphrase*
+
+__pycache__/
+*.pyc

@@ -1,0 +1,307 @@
+name: Verify
+# Installs a Build run's RPMs on a clean Amazon Linux container of the release
+# they are for, starts Dovecot, and runs IMAP, LMTP, Sieve and ManageSieve
+# against it.
+#
+# A release is verified when it passed on every architecture it was built for.
+# Releases that failed do not hold back the ones that passed.
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Build run ID whose RPMs to test'
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  # Build may have failed for some releases, so this looks at the artifacts it
+  # left rather than its conclusion. Their names,
+  # rpms-<distro>-<version>-<release>-<arch>, are also the matrix.
+  resolve:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    outputs:
+      run_id: ${{ steps.resolve.outputs.run_id }}
+      jobs: ${{ steps.resolve.outputs.jobs }}
+      proceed: ${{ steps.resolve.outputs.proceed }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: resolve
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = 'workflow_dispatch' ]; then
+            run_id='${{ inputs.run_id }}'
+          else
+            run_id='${{ github.event.workflow_run.id }}'
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+                    --jq '.artifacts[].name | select(startswith("rpms-"))' | sort -u)
+          jobs='[]'
+          for n in $names; do
+            rest=${n#rpms-}
+            distro=${rest%%-*}
+            rest=${rest#*-}
+            arch=${rest##*-}
+            vr=${rest%-*}
+            release=${vr##*-}
+            version=${vr%-*}
+            case "$arch" in
+              x86_64)  runner=ubuntu-24.04 ;;
+              aarch64) runner=ubuntu-24.04-arm ;;
+              *) echo "artifact $n does not name an architecture this can verify"; exit 1 ;;
+            esac
+            image=$(jq -r --arg d "$distro" '.distros[$d].image // empty' policy.json)
+            [ -n "$image" ] || { echo "artifact $n names $distro, which is not in policy.json"; exit 1; }
+            jobs=$(printf '%s' "$jobs" | jq -c \
+              --arg distro "$distro" --arg image "$image" \
+              --arg version "$version" --arg release "$release" \
+              --arg arch "$arch" --arg runner "$runner" \
+              '. + [{distro: $distro, image: $image, version: $version, release: $release, arch: $arch, runner: $runner}]')
+          done
+
+          n=$(printf '%s' "$jobs" | jq 'length')
+          if [ "$n" -gt 0 ]; then
+            printf '%s\n' "$jobs" | jq .
+            echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Build run $run_id produced no rpms-* artifacts to verify"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: resolve
+    if: needs.resolve.outputs.proceed == 'true'
+    name: verify ${{ matrix.job.distro }} ${{ matrix.job.version }}-${{ matrix.job.release }} ${{ matrix.job.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.resolve.outputs.jobs) }}
+    runs-on: ${{ matrix.job.runner }}
+    env:
+      IMAGE: ${{ matrix.job.image }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rpms-${{ matrix.job.distro }}-${{ matrix.job.version }}-${{ matrix.job.release }}-${{ matrix.job.arch }}
+          path: rpms
+          run-id: ${{ needs.resolve.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Install the RPMs and start dovecot
+        run: |
+          # SYS_PTRACE so the stall diagnostics can take a backtrace of a stuck
+          # process. Not needed to serve mail.
+          docker run -d --name dovecot --network host \
+            --cap-add=SYS_PTRACE \
+            -v "$PWD:/w" -w /w \
+            "$IMAGE" ./verify/run.sh /w/rpms
+          for port in 993 24 4190; do
+            for i in $(seq 1 60); do
+              (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && break
+              if [ "$i" = 60 ]; then
+                docker logs dovecot
+                echo "dovecot never listened on $port"
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+          docker logs dovecot
+
+      # Concurrency and FTS writes are deliberately never combined: together
+      # they deadlock flatcurve against Maildir's locking about half the time.
+      # Four clients here, with SEARCH left at its default probability of 0,
+      # so nothing writes the Xapian index while they run.
+      - name: imaptest over TLS (concurrent)
+        run: |
+          curl -fsSL -o dovecot-crlf https://dovecot.org/tmp/dovecot-crlf
+          docker run --rm --network host -v "$PWD/dovecot-crlf:/mbox:ro" \
+            dovecot/imaptest \
+            host=127.0.0.1 port=993 ssl=any-cert \
+            user=test@example.com pass=testpass \
+            mbox=/mbox \
+            clients=4 msgs=50 secs=90 \
+            error_quit disconnect_quit
+
+      # The Xapian half, single-client so there is no second process to invert
+      # the locks against. search=50 is what makes it exercise Xapian at all:
+      # imaptest's SEARCH state has a default probability of 0, so without it
+      # not one SEARCH is ever sent. The searches are BODY and TEXT terms built
+      # from the body words imaptest tracked, checked against what comes back.
+      - name: imaptest SEARCH through Xapian (single client)
+        run: |
+          docker run --rm --network host -v "$PWD/dovecot-crlf:/mbox:ro" \
+            dovecot/imaptest \
+            host=127.0.0.1 port=993 ssl=any-cert \
+            user=test@example.com pass=testpass \
+            mbox=/mbox \
+            clients=1 msgs=50 secs=60 \
+            search=50 \
+            error_quit disconnect_quit
+
+      # user= is required even though the profile names the user itself:
+      # imaptest checks for it before it reads the profile, then ignores it.
+      - name: imaptest LMTP delivery (profile mode)
+        run: |
+          docker run --rm --network host \
+            -v "$PWD/dovecot-crlf:/mbox:ro" \
+            -v "$PWD/verify/imaptest-profile.conf:/profile.conf:ro" \
+            dovecot/imaptest \
+            host=127.0.0.1 port=993 ssl=any-cert \
+            user=test@example.com pass=testpass \
+            mbox=/mbox \
+            profile=/profile.conf \
+            secs=30 \
+            error_quit disconnect_quit
+          # Sieve ran inside the delivery path, not just standalone.
+          docker exec dovecot doveadm search -u test@example.com \
+            mailbox LmtpSieved all | grep -q . \
+            || { echo "LMTP delivered but the sieve_before script did not run"; exit 1; }
+
+      - name: Sieve routing (sieve-test)
+        run: |
+          docker exec dovecot sieve-test -e -u test@example.com \
+            -c /etc/dovecot/dovecot.conf \
+            /w/verify/sieve-test.sieve /w/verify/sieve-test-mail.eml
+          found=$(docker exec dovecot doveadm search -u test@example.com \
+            mailbox Sieved subject SIEVE-VERIFY)
+          [ -n "$found" ] || { echo "sieve-test ran but the message is not in Sieved"; exit 1; }
+
+      # SNI: the servername picks the certificate. Both are self-signed by
+      # run.sh, so this needs nothing provisioned.
+      - name: TLS SNI certificate selection
+        run: |
+          subject_for() {
+            openssl s_client -connect 127.0.0.1:993 ${1:+-servername "$1"} \
+              </dev/null 2>/dev/null | openssl x509 -noout -subject
+          }
+          default=$(subject_for "")
+          sni=$(subject_for imap-sni.example.com)
+          echo "default: $default"
+          echo "sni:     $sni"
+          case $default in *localhost*) ;; *) echo "default cert is not CN=localhost"; exit 1 ;; esac
+          case $sni in *imap-sni.example.com*) ;; *) echo "SNI did not select the local_name cert"; exit 1 ;; esac
+
+      # ManageSieve, over STARTTLS because ssl = required.
+      - name: ManageSieve script upload
+        run: |
+          auth=$(printf '\0test@example.com\0testpass' | base64 -w0)
+          resp=$(printf 'AUTHENTICATE "PLAIN" "%s"\r\nPUTSCRIPT "verify-managesieve" {5+}\r\nkeep;\r\nLISTSCRIPTS\r\nLOGOUT\r\n' "$auth" \
+            | openssl s_client -quiet -connect 127.0.0.1:4190 -starttls sieve 2>/dev/null)
+          echo "$resp"
+          echo "$resp" | grep -q 'verify-managesieve' \
+            || { echo "PUTSCRIPT/LISTSCRIPTS did not round-trip over ManageSieve"; exit 1; }
+
+      # A stalled imaptest run reports nothing server-side: dovecot logs are
+      # silent because nothing errors, it just stops making progress. wchan
+      # says whether the processes are blocked in the kernel (a lock) or
+      # running, which is the difference between a deadlock and slowness.
+      - name: Diagnose a stall
+        if: failure()
+        run: |
+          echo "=== dovecot processes: state, kernel wait channel, elapsed ==="
+          docker exec dovecot ps -eo pid,stat,wchan:24,etime,args || true
+          echo "=== lock files under the mail store and fts index ==="
+          docker exec dovecot find /var/vmail -name '*lock*' -printf '%p %s %TT\n' || true
+          echo "=== fts index tree ==="
+          docker exec dovecot find /var/vmail -path '*fts*' -maxdepth 6 | head -40 || true
+          # The debuginfo packages are already installed, so this resolves to
+          # real frames: it says whether the worker is wedged inside Xapian,
+          # inside glibc, or in Dovecot's own locking.
+          echo "=== backtrace of every stuck dovecot process ==="
+          docker exec dovecot dnf -y -q install gdb >/dev/null 2>&1 || true
+          for name in indexer-worker indexer imap lmtp; do
+            for pid in $(docker exec dovecot pgrep -f "dovecot/$name" || true); do
+              echo "--- $name pid $pid ---"
+              docker exec dovecot timeout 60 gdb -p "$pid" -batch \
+                -ex 'thread apply all bt' 2>&1 | grep -vE '^\[|Reading symbols|^$' | head -40 || true
+            done
+          done
+
+      # What Amazon Linux actually supplies underneath these packages. The
+      # rebuild's risk surface is exactly where these differ from the RHEL
+      # versions the Dovecot project builds its own RPMs against, so the list
+      # is worth having in the log of every run.
+      - name: Linked library inventory
+        if: always()
+        run: |
+          docker exec -i dovecot bash -s <<'EOF'
+          # Every daemon and every module under %{_libdir}/dovecot, not just the
+          # ones linked into the main binary. OpenSSL in particular is reached
+          # only through a dlopened iostream module, so a plain ldd of
+          # /usr/sbin/dovecot does not show the largest version delta of the lot.
+          {
+            for f in /usr/sbin/dovecot /usr/libexec/dovecot/*; do
+              [ -f "$f" ] && [ -x "$f" ] && ldd "$f"
+            done
+            find /usr/lib64/dovecot -name '*.so*' -type f -exec ldd {} +
+          } 2>/dev/null \
+            | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p' \
+            | grep -v '^/usr/lib/debug' | sort -u \
+            | while read -r lib; do
+                pkg=$(rpm -qf --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$lib" 2>/dev/null) || pkg='(not owned)'
+                case $pkg in dovecot-*|dovecot) continue ;; esac
+                printf '%-34s %s\n' "$(basename "$lib")" "$pkg"
+              done | sort -u
+          EOF
+
+      - name: dovecot log
+        if: always()
+        run: docker logs dovecot
+
+      - name: Mark this leg verified
+        run: touch verified
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-${{ matrix.job.distro }}-${{ matrix.job.version }}-${{ matrix.job.release }}-${{ matrix.job.arch }}
+          path: verified
+
+  # Runs even when some legs failed. A release is passed on only if every
+  # architecture it was built for verified.
+  signal:
+    needs: [resolve, verify]
+    if: always() && needs.resolve.outputs.proceed == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      JOBS: ${{ needs.resolve.outputs.jobs }}
+      BUILD_RUN: ${{ needs.resolve.outputs.run_id }}
+    steps:
+      - id: collect
+        run: |
+          set -euo pipefail
+          passed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                     --jq '.artifacts[].name | select(startswith("verified-")) | ltrimstr("verified-")' | sort -u)
+          builds=$(printf '%s' "$JOBS" | jq -c --arg passed "$passed" '
+            ($passed | split("\n")) as $ok
+            | group_by([.distro, .version, .release])
+            | map(select(all(.[]; (.distro + "-" + .version + "-" + .release + "-" + .arch) as $n | $ok | index($n))))
+            | map(.[0] | {distro, version, release})')
+          printf '%s\n' "$builds" | jq .
+          n=$(printf '%s' "$builds" | jq length)
+          echo "$n release(s) verified on every architecture"
+          jq -n --arg run_id "$BUILD_RUN" --argjson builds "$builds" \
+            '{run_id: $run_id, builds: $builds}' > verified-build.json
+          echo "any=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.collect.outputs.any == 'true'
+        with:
+          name: verified-build
+          path: verified-build.json

@@ -146,7 +146,7 @@ docker run --rm -v "$PWD:/w" -w /w public.ecr.aws/amazonlinux/amazonlinux:2027 \
   ./build/build.sh 2.4.5 2 https://repo.dovecot.org/ce-2.4-latest/rhel/10/SRPMS
 ```
 
-RPMs land in `out/RPMS`. To build directly on an AL2027 host rather than in a container, set `DOVECOT_BUILD_WORK` to a directory outside `/var/tmp`, which AL2027 mounts `noexec`.
+RPMs land in `out/RPMS`. To build directly on an AL2027 host rather than in a container, set `DOVECOT_BUILD_WORK` to a short directory outside `/var/tmp`, such as `/srv/dv`: AL2027 mounts `/var/tmp` `noexec`, and the tests' Unix socket paths must stay under 108 characters (see [`short-build-path`](WORKAROUNDS.md#short-build-path)).
 
 ## License
 

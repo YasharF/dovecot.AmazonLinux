@@ -14,6 +14,7 @@ git grep -n 'WORKAROUND(sq-from-fedora)'
 | [`al2023-no-libunwind`](#al2023-no-libunwind) | AL2023 builds | Builds without libunwind; the one edit to a spec | AL2023 is no longer built |
 | [`al2027-autopoint-force`](#al2027-autopoint-force) | AL2027 builds | `AUTOPOINT="autopoint --force"` in the build environment | Dovecot's spec runs `autoreconf -fi`, or its tarball's `config.rpath` is current |
 | [`al2027-weak-usergroup-deps`](#al2027-weak-usergroup-deps) | AL2027 builds | `--define "_use_weak_usergroup_deps 1"` | Dovecot's spec ships a `sysusers.d` file |
+| [`short-build-path`](#short-build-path) | All builds | Builds in `/var/tmp/dv` with rpm's top directory there too | Dovecot's tests make their Unix sockets under a shorter path |
 | [`al2027-systemd-pc`](#al2027-systemd-pc) | AL2027 builds | Installs `systemd` before the build, for `systemd.pc` | Dovecot's spec build-requires `pkgconfig(systemd)` |
 | [`verify-no-fts-autoindex`](#verify-no-fts-autoindex) | Tests only | The test config turns `fts_autoindex` off | Dovecot fixes the flatcurve lock-order deadlock |
 | [`verify-lmtp-without-imaptest`](#verify-lmtp-without-imaptest) | Tests only | LMTP delivery is tested with a small Python client instead of `imaptest`'s profile mode | `imaptest`'s profile mode stops panicking |
@@ -105,6 +106,16 @@ Keep this in the other repository too.
 **Remove when** Dovecot's spec ships a `sysusers.d` file (the packages then provide `user(dovecot)` themselves): after a build without it, `rpm -qp --provides dovecot-*.rpm | grep 'user(dovecot)'` finds it.
 
 **Swap it out.** Delete the marked block.
+
+## short-build-path
+
+**Why.** `make check` creates Unix sockets under the build tree, and a Unix socket path can't be longer than 107 characters. AL2027's `rpm` unpacks into an extra `<name>-<version>-build/` directory level, which made `test-imap-client-hibernate`'s socket path 121 characters from `/var/tmp/dovecot-build/rpmbuild/`, and the test failed with "File name too long". From `/var/tmp/dv` it's about 101, and at most about 107 with a long version number and a seven-digit process ID.
+
+**Where.** The marked lines in `build/build.sh` that set `WORK` and `TOP`. `DOVECOT_BUILD_WORK` overrides `WORK`; keep anything set there as short.
+
+**Remove when** the tests put their sockets under a short path of their own (such as `/tmp`), so the build tree's depth no longer matters: `make check` passes with `DOVECOT_BUILD_WORK=/var/tmp/dovecot-build-tree-with-a-long-name`.
+
+**Swap it out.** Set `WORK` back to a descriptive path and `TOP` back to `$WORK/rpmbuild`.
 
 ## al2027-systemd-pc
 

@@ -18,9 +18,14 @@ LOGS=$PWD/out/test-logs
 # Not $PWD: in CI that's a bind mount of the runner's workspace, and
 # src/lib/test-cpu-limit's system-CPU-time subtests have hung for hours over
 # one. An AL2027 host (not a container) mounts /var/tmp noexec; set
-# DOVECOT_BUILD_WORK elsewhere on such a host.
-WORK=${DOVECOT_BUILD_WORK:-/var/tmp/dovecot-build}
-TOP=$WORK/rpmbuild
+# DOVECOT_BUILD_WORK elsewhere on such a host, and keep it as short.
+# WORKAROUND(short-build-path), all releases: make check creates Unix sockets
+# under the build tree, and a socket path can't exceed 107 characters. AL2027's
+# rpm adds a <name>-<version>-build directory level, which pushed
+# test-imap-client-hibernate's socket past it from /var/tmp/dovecot-build.
+WORK=${DOVECOT_BUILD_WORK:-/var/tmp/dv}
+TOP=$WORK
+# END WORKAROUND(short-build-path)
 
 # The Amazon Linux release being built for. Each WORKAROUND block below says
 # which releases it applies to; WORKAROUNDS.md says when each one can go.

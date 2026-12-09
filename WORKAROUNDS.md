@@ -15,6 +15,7 @@ git grep -n 'WORKAROUND(sq-from-fedora)'
 | [`al2027-autopoint-force`](#al2027-autopoint-force) | AL2027 builds | `AUTOPOINT="autopoint --force"` in the build environment | Dovecot's spec runs `autoreconf -fi`, or its tarball's `config.rpath` is current |
 | [`al2027-weak-usergroup-deps`](#al2027-weak-usergroup-deps) | AL2027 builds | `--define "_use_weak_usergroup_deps 1"` | Dovecot's spec ships a `sysusers.d` file |
 | [`verify-no-fts-autoindex`](#verify-no-fts-autoindex) | Tests only | The test config turns `fts_autoindex` off | Dovecot fixes the flatcurve lock-order deadlock |
+| [`verify-lmtp-without-imaptest`](#verify-lmtp-without-imaptest) | Tests only | LMTP delivery is tested with a small Python client instead of `imaptest`'s profile mode | `imaptest`'s profile mode stops panicking |
 
 ## sq-from-fedora
 
@@ -113,3 +114,20 @@ Keep this in the other repository too.
 **Remove when** Dovecot fixes the lock order in flatcurve: the concurrent `imaptest` step in `verify.yml` passes repeatedly with `fts_autoindex = yes`.
 
 **Swap it out.** Set `fts_autoindex = yes` and delete the comment.
+
+## verify-lmtp-without-imaptest
+
+**Why.** Test harness only; it doesn't change the packages. `imaptest` speaks LMTP only in its profile mode, and the current `dovecot/imaptest` image (the `latest` tag, the only one published) panics there with `Panic: settings_get() - event has no SETTINGS_EVENT_ROOT`, before sending anything. `verify/lmtp-deliver.py` delivers one message over LMTP with Python's `smtplib.LMTP`, and the step checks it reached INBOX and that the Sieve before-script filed its copy. What it no longer covers is an IDLEing IMAP client noticing the delivery.
+
+**Where.** The marked step in `.github/workflows/verify.yml`, and `verify/lmtp-deliver.py`. `verify/imaptest-profile.conf` is kept for when profile mode works again.
+
+**Remove when** this runs without a panic against a Dovecot started by `verify/run.sh`:
+
+```sh
+docker run --rm --network host -v "$PWD/dovecot-crlf:/mbox:ro" \
+  -v "$PWD/verify/imaptest-profile.conf:/profile.conf:ro" dovecot/imaptest \
+  host=127.0.0.1 port=993 ssl=any-cert user=test@example.com pass=testpass \
+  mbox=/mbox profile=/profile.conf secs=30 error_quit disconnect_quit
+```
+
+**Swap it out.** Replace the marked step with one that runs the command above and then the same `LmtpSieved` search, and delete `verify/lmtp-deliver.py`.

@@ -151,24 +151,22 @@ jobs:
             search=50 \
             error_quit disconnect_quit
 
-      # user= is required even though the profile names the user itself:
-      # imaptest checks for it before it reads the profile, then ignores it.
-      - name: imaptest LMTP delivery (profile mode)
+      # WORKAROUND(verify-lmtp-without-imaptest): imaptest's profile mode,
+      # the only way it speaks LMTP, panics ("settings_get() - event has no
+      # SETTINGS_EVENT_ROOT"). A plain LMTP client delivers instead.
+      # See WORKAROUNDS.md.
+      - name: LMTP delivery runs the Sieve before-script
         run: |
-          docker run --rm --network host \
-            -v "$PWD/dovecot-crlf:/mbox:ro" \
-            -v "$PWD/verify/imaptest-profile.conf:/profile.conf:ro" \
-            dovecot/imaptest \
-            host=127.0.0.1 port=993 ssl=any-cert \
-            user=test@example.com pass=testpass \
-            mbox=/mbox \
-            profile=/profile.conf \
-            secs=30 \
-            error_quit disconnect_quit
+          python3 verify/lmtp-deliver.py --to test@example.com --marker lmtp-verify
+          # LMTP answers only once the message is stored.
+          docker exec dovecot doveadm search -u test@example.com \
+            mailbox INBOX subject lmtp-verify | grep -q . \
+            || { echo "LMTP accepted the message but it is not in INBOX"; exit 1; }
           # Sieve ran inside the delivery path, not just standalone.
           docker exec dovecot doveadm search -u test@example.com \
-            mailbox LmtpSieved all | grep -q . \
+            mailbox LmtpSieved subject lmtp-verify | grep -q . \
             || { echo "LMTP delivered but the sieve_before script did not run"; exit 1; }
+      # END WORKAROUND(verify-lmtp-without-imaptest)
 
       - name: Sieve routing (sieve-test)
         run: |

@@ -34,8 +34,9 @@ esac
 DEFS=()
 
 # No curl here: the image ships curl-minimal, and asking for curl conflicts with it.
-# shadow-utils for useradd, which the AL2027 image lacks.
-dnf -y install rpm-build 'dnf-command(builddep)' spal-release shadow-utils \
+# shadow-utils for useradd and pam for runuser's PAM configuration, both of
+# which the AL2027 image lacks.
+dnf -y install rpm-build 'dnf-command(builddep)' spal-release shadow-utils pam \
 	findutils tar gzip gcc gcc-c++ make patch util-linux
 
 # dnf needs root, rpmbuild must not have it: make check has tests that chmod a

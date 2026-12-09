@@ -25,6 +25,10 @@ dnf -y install spal-release
 # business; they are here so the workflow can inspect process state and the
 # mail store when a step stalls.
 dnf -y install openssl shadow-utils procps-ng findutils
+# WORKAROUND(post-restorecon): dovecot's %post fails without restorecon, and
+# AL2027's dnf then fails the install. See WORKAROUNDS.md.
+dnf -y install policycoreutils
+# END WORKAROUND(post-restorecon)
 # Everything, debuginfo included: it costs little and helps if dovecot crashes.
 dnf -y install "$RPMS"/*.rpm
 

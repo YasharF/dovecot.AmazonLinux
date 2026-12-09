@@ -126,6 +126,12 @@ build rpmbuild -ba --define "_topdir $TOP" "${DEFS[@]}" "$TOP/SPECS/dovecot.spec
 # libraries that live in the lua and gssapi subpackages.
 mapfile -t core < <(find "$TOP/RPMS" -name '*.rpm' \
 	! -name '*-debuginfo-*' ! -name '*-debugsource-*' ! -name 'mariadb-devel-compat-*')
+# WORKAROUND(post-restorecon), all releases: the dovecot package's %post ends
+# with `[ -x /sbin/restorecon ] && restorecon ...`, which exits 1 where
+# restorecon is missing, as in a bare container. AL2027's dnf fails the whole
+# transaction on that. restorecon is a no-op without SELinux.
+dnf -y install policycoreutils
+# END WORKAROUND(post-restorecon)
 dnf -y install "${core[@]}"
 dnf -y builddep "$WORK/dovecot-sieve-$V-$R.src.rpm"
 build rpmbuild --rebuild --define "_topdir $TOP" "${DEFS[@]}" "$WORK/dovecot-sieve-$V-$R.src.rpm"

@@ -23,6 +23,10 @@ REPO=/etc/yum.repos.d/$ID.repo
 
 # dovecot-flatcurve needs Xapian, which Amazon Linux carries in SPAL.
 dnf -y install spal-release
+# WORKAROUND(post-restorecon): dovecot's %post fails without restorecon, and
+# AL2027's dnf then fails the install. See WORKAROUNDS.md.
+dnf -y install policycoreutils
+# END WORKAROUND(post-restorecon)
 
 dnf -q repolist
 dnf list --showduplicates dovecot

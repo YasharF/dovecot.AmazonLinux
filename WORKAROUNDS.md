@@ -16,6 +16,7 @@ git grep -n 'WORKAROUND(sq-from-fedora)'
 | [`al2027-weak-usergroup-deps`](#al2027-weak-usergroup-deps) | AL2027 builds | `--define "_use_weak_usergroup_deps 1"` | Dovecot's spec ships a `sysusers.d` file |
 | [`short-build-path`](#short-build-path) | All builds | Builds in `/var/tmp/dv` with rpm's top directory there too | Dovecot's tests make their Unix sockets under a shorter path |
 | [`al2027-systemd-pc`](#al2027-systemd-pc) | AL2027 builds | Installs `systemd` before the build, for `systemd.pc` | Dovecot's spec build-requires `pkgconfig(systemd)` |
+| [`post-restorecon`](#post-restorecon) | Builds and tests in containers | Installs `policycoreutils` before installing Dovecot | Dovecot's `%post` no longer fails without `restorecon` |
 | [`verify-no-fts-autoindex`](#verify-no-fts-autoindex) | Tests only | The test config turns `fts_autoindex` off | Dovecot fixes the flatcurve lock-order deadlock |
 | [`verify-lmtp-without-imaptest`](#verify-lmtp-without-imaptest) | Tests only | LMTP delivery is tested with a small Python client instead of `imaptest`'s profile mode | `imaptest`'s profile mode stops panicking |
 
@@ -126,6 +127,16 @@ Keep this in the other repository too.
 **Remove when** `dnf builddep` on the core source RPM pulls `systemd` in by itself on AL2027: the spec build-requires `pkgconfig(systemd)` or `systemd`.
 
 **Swap it out.** Delete the marked block.
+
+## post-restorecon
+
+**Why.** The `dovecot` package's `%post` ends with `[ -x /sbin/restorecon ] && /sbin/restorecon -R /run/dovecot`. Where `restorecon` isn't installed, as in a bare container, that last line exits 1, so the scriptlet fails. AL2023's `dnf` only warns about a failing `%post`; AL2027's `dnf` fails the whole transaction. Installing `policycoreutils`, which provides `restorecon`, makes the line succeed: `restorecon` does nothing where SELinux is off. Real AL2027 hosts have it already, because SELinux is on by default.
+
+**Where.** The marked blocks in `build/build.sh` (before the core packages are installed to build Sieve against), `verify/run.sh` and `verify/repo-install.sh`. The README's install notes mention it for containers.
+
+**Remove when** Dovecot's `%post` ends with something that succeeds without `restorecon` (such as `|| :`): `rpm -qp --scripts dovecot-*.x86_64.rpm` shows it.
+
+**Swap it out.** Delete the marked blocks and the README note.
 
 ## verify-no-fts-autoindex
 

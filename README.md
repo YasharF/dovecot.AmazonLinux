@@ -26,6 +26,8 @@ dnf install dovecot dovecot-imapd dovecot-lmtpd dovecot-sieve dovecot-flatcurve
 
 The repository sets `priority=5`, because Amazon Linux's own repository is priority 10 and `dnf` compares priority before version.
 
+In a container, install `policycoreutils` first. The `dovecot` package's install script fails where `restorecon` is missing, and AL2027's `dnf` then refuses the whole install ([`post-restorecon`](WORKAROUNDS.md#post-restorecon)). Hosts have it already.
+
 The first `dnf` command asks you to accept the signing key.
 
 ## Signing

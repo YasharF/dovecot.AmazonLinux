@@ -144,6 +144,10 @@ conf_pgsql() {
 	cat <<'EOF'
 sql_driver = pgsql
 pgsql 127.0.0.1 {
+  parameters {
+    dbname = verify
+    user = verify
+  }
 }
 passdb sql {
   driver = sql
@@ -187,7 +191,7 @@ test_gssapi() { # conf package
 }
 
 # Solr is a mail plugin, loaded by every mail process. doveadm is one, and
-# exits when done, so the loader's own log shows what it opened.
+# exits when done, so its debug log shows what it loaded.
 conf_solr() {
 	cat <<'EOF'
 mail_plugins {
@@ -204,17 +208,18 @@ EOF
 }
 test_solr() { # conf package
 	local out f
-	out=$(LD_DEBUG=files da -c "$1" mailbox list -u test@example.com 2>&1) || {
-		echo "$out" | grep -v 'file=\|calling init\|calling fini' | tail -20
+	out=$(da -D -c "$1" mailbox list -u test@example.com 2>&1) || {
+		echo "$out" | tail -20
 		return 1
 	}
 	while read -r f; do
-		if grep -qF "file=$f" <<<"$out"; then
+		if grep -qF "$f" <<<"$out"; then
 			echo "loaded from $2: $f"
 			return 0
 		fi
 	done < <(rpm -ql "$2" | grep -E '\.so$')
-	echo "doveadm did not load a library from $2"
+	echo "doveadm did not load a library from $2. Its debug log:"
+	grep -i module <<<"$out" | tail -20
 	return 1
 }
 

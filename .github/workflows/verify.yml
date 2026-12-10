@@ -382,10 +382,12 @@ jobs:
           exit 1
 
       # A second container, with no host network, for checks that start
-      # Dovecot instances of their own.
+      # Dovecot instances of their own. --init reaps the instances they stop.
+      # SYS_PTRACE lets modules.sh read the memory maps of Dovecot processes
+      # that changed user.
       - name: Start a container for isolated Dovecot instances
         run: |
-          docker run -d --name cases -v "$PWD:/w" -w /w "$IMAGE" sleep infinity
+          docker run -d --init --cap-add=SYS_PTRACE --name cases -v "$PWD:/w" -w /w "$IMAGE" sleep infinity
           docker exec cases ./verify/install.sh /w/rpms
 
       - name: Every file in every subpackage finds its libraries

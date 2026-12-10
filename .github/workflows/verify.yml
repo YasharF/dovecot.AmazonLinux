@@ -1,10 +1,9 @@
 name: Verify
-# Installs a Build run's RPMs on a clean Amazon Linux container of the release
-# they are for, starts Dovecot, and runs IMAP, LMTP, Sieve and ManageSieve
-# against it.
+# Installs a Build run's RPMs in a clean container of their Amazon Linux
+# release, starts Dovecot, and tests IMAP, LMTP, Sieve and ManageSieve.
 #
-# A release is verified when it passed on every architecture it was built for.
-# Releases that failed do not hold back the ones that passed.
+# A release passes when it passes on every architecture it was built for. A
+# failed release doesn't hold back the others.
 
 on:
   workflow_run:
@@ -21,9 +20,9 @@ permissions:
   contents: read
 
 jobs:
-  # Build may have failed for some releases, so this looks at the artifacts it
-  # left rather than its conclusion. Their names,
-  # rpms-<distro>-<version>-<release>-<arch>, are also the matrix.
+  # Build may have failed for some releases, so read the artifacts it left,
+  # not its result. The artifact names, rpms-<distro>-<version>-<release>-<arch>,
+  # form the matrix.
   resolve:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-26.04
@@ -101,8 +100,8 @@ jobs:
 
       - name: Install the RPMs and start dovecot
         run: |
-          # SYS_PTRACE so the stall diagnostics can take a backtrace of a stuck
-          # process. Not needed to serve mail.
+          # SYS_PTRACE lets the stall diagnostics take a backtrace of a stuck
+          # process. Serving mail doesn't need it.
           docker run -d --name dovecot --network host \
             --cap-add=SYS_PTRACE \
             -v "$PWD:/w" -w /w \
@@ -120,10 +119,10 @@ jobs:
           done
           docker logs dovecot
 
-      # Concurrency and FTS writes are deliberately never combined: together
-      # they deadlock flatcurve against Maildir's locking about half the time.
-      # Four clients here, with SEARCH left at its default probability of 0,
-      # so nothing writes the Xapian index while they run.
+      # Concurrent clients and index writes never run together, because
+      # together they deadlock Flatcurve against Maildir locking about half the
+      # time. Four clients here, with SEARCH off by default, so nothing writes
+      # the Xapian index.
       - name: imaptest over TLS (concurrent)
         run: |
           curl -fsSL -o dovecot-crlf https://dovecot.org/tmp/dovecot-crlf
@@ -135,11 +134,10 @@ jobs:
             clients=4 msgs=50 secs=90 \
             error_quit disconnect_quit
 
-      # The Xapian half, single-client so there is no second process to invert
-      # the locks against. search=50 is what makes it exercise Xapian at all:
-      # imaptest's SEARCH state has a default probability of 0, so without it
-      # not one SEARCH is ever sent. The searches are BODY and TEXT terms built
-      # from the body words imaptest tracked, checked against what comes back.
+      # The search test uses one client, so no second process takes the locks
+      # in the other order. search=50 turns SEARCH on, because its default
+      # probability is 0. imaptest searches BODY and TEXT for words from the
+      # messages and checks the results.
       - name: imaptest SEARCH through Xapian (single client)
         run: |
           docker run --rm --network host -v "$PWD/dovecot-crlf:/mbox:ro" \
@@ -151,10 +149,9 @@ jobs:
             search=50 \
             error_quit disconnect_quit
 
-      # WORKAROUND(verify-lmtp-without-imaptest): imaptest's profile mode,
-      # the only way it speaks LMTP, panics ("settings_get() - event has no
+      # WORKAROUND(verify-lmtp-without-imaptest): imaptest only speaks LMTP in
+      # profile mode, which panics ("settings_get() - event has no
       # SETTINGS_EVENT_ROOT"). A plain LMTP client delivers instead.
-      # See WORKAROUNDS.md.
       - name: LMTP delivery runs the Sieve before-script
         run: |
           python3 verify/lmtp-deliver.py --to test@example.com --marker lmtp-verify
@@ -162,7 +159,7 @@ jobs:
           docker exec dovecot doveadm search -u test@example.com \
             mailbox INBOX subject lmtp-verify | grep -q . \
             || { echo "LMTP accepted the message but it is not in INBOX"; exit 1; }
-          # Sieve ran inside the delivery path, not just standalone.
+          # Sieve ran during delivery, not only on its own.
           docker exec dovecot doveadm search -u test@example.com \
             mailbox LmtpSieved subject lmtp-verify | grep -q . \
             || { echo "LMTP delivered but the sieve_before script did not run"; exit 1; }
@@ -177,8 +174,8 @@ jobs:
             mailbox Sieved subject SIEVE-VERIFY)
           [ -n "$found" ] || { echo "sieve-test ran but the message is not in Sieved"; exit 1; }
 
-      # SNI: the servername picks the certificate. Both are self-signed by
-      # run.sh, so this needs nothing provisioned.
+      # SNI: the server name picks the certificate. run.sh makes both
+      # self-signed certificates.
       - name: TLS SNI certificate selection
         run: |
           subject_for() {
@@ -192,7 +189,7 @@ jobs:
           case $default in *localhost*) ;; *) echo "default cert is not CN=localhost"; exit 1 ;; esac
           case $sni in *imap-sni.example.com*) ;; *) echo "SNI did not select the local_name cert"; exit 1 ;; esac
 
-      # ManageSieve, over STARTTLS because ssl = required.
+      # ManageSieve over STARTTLS, because ssl = required.
       - name: ManageSieve script upload
         run: |
           auth=$(printf '\0test@example.com\0testpass' | base64 -w0)
@@ -202,10 +199,9 @@ jobs:
           echo "$resp" | grep -q 'verify-managesieve' \
             || { echo "PUTSCRIPT/LISTSCRIPTS did not round-trip over ManageSieve"; exit 1; }
 
-      # A stalled imaptest run reports nothing server-side: dovecot logs are
-      # silent because nothing errors, it just stops making progress. wchan
-      # says whether the processes are blocked in the kernel (a lock) or
-      # running, which is the difference between a deadlock and slowness.
+      # A stalled imaptest run logs nothing, because nothing fails. wchan shows
+      # whether processes wait in the kernel, such as on a lock, or run. That
+      # tells a deadlock from slowness.
       - name: Diagnose a stall
         if: failure()
         run: |
@@ -215,9 +211,9 @@ jobs:
           docker exec dovecot find /var/vmail -name '*lock*' -printf '%p %s %TT\n' || true
           echo "=== fts index tree ==="
           docker exec dovecot find /var/vmail -path '*fts*' -maxdepth 6 | head -40 || true
-          # The debuginfo packages are already installed, so this resolves to
-          # real frames: it says whether the worker is wedged inside Xapian,
-          # inside glibc, or in Dovecot's own locking.
+          # The debuginfo packages are installed, so the backtrace shows real
+          # function names: whether the worker is stuck in Xapian, glibc or
+          # Dovecot's own locking.
           echo "=== backtrace of every stuck dovecot process ==="
           docker exec dovecot dnf -y -q install gdb >/dev/null 2>&1 || true
           for name in indexer-worker indexer imap lmtp; do
@@ -228,18 +224,15 @@ jobs:
             done
           done
 
-      # What Amazon Linux actually supplies underneath these packages. The
-      # rebuild's risk surface is exactly where these differ from the RHEL
-      # versions the Dovecot project builds its own RPMs against, so the list
-      # is worth having in the log of every run.
+      # The Amazon Linux libraries under these packages. They're where this
+      # rebuild differs from Dovecot's own RHEL builds, so every run logs them.
       - name: Linked library inventory
         if: always()
         run: |
           docker exec -i dovecot bash -s <<'EOF'
-          # Every daemon and every module under %{_libdir}/dovecot, not just the
-          # ones linked into the main binary. OpenSSL in particular is reached
-          # only through a dlopened iostream module, so a plain ldd of
-          # /usr/sbin/dovecot does not show the largest version delta of the lot.
+          # Every daemon and module under %{_libdir}/dovecot, not just the main
+          # binary. Dovecot loads OpenSSL only through a module, so ldd of
+          # /usr/sbin/dovecot alone misses it.
           {
             for f in /usr/sbin/dovecot /usr/libexec/dovecot/*; do
               [ -f "$f" ] && [ -x "$f" ] && ldd "$f"
@@ -267,8 +260,8 @@ jobs:
           name: verified-${{ matrix.job.distro }}-${{ matrix.job.version }}-${{ matrix.job.release }}-${{ matrix.job.arch }}
           path: verified
 
-  # Runs even when some legs failed. A release is passed on only if every
-  # architecture it was built for verified.
+  # Runs even when some jobs failed. A release goes on to Publish only if it
+  # passed on every architecture it was built for.
   signal:
     needs: [resolve, verify]
     if: always() && needs.resolve.outputs.proceed == 'true'

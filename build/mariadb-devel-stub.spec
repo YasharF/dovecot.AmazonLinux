@@ -1,12 +1,10 @@
-# WORKAROUND(mariadb-devel-stub): this whole file. See WORKAROUNDS.md.
+# WORKAROUND(mariadb-devel-stub): the whole file. Used only for building, and
+# never published.
 #
-# Build-environment plumbing. Never published.
-#
-# The Dovecot project's RHEL spec has `BuildRequires: mariadb-devel`, which
-# Amazon Linux has no package for. This stub provides that name and pulls in
-# mariadb-connector-c-devel, which ships the headers, keeping the Dovecot spec
-# unedited and leaving dependency checking on for every other BuildRequires,
-# which `rpmbuild --nodeps` would not.
+# Dovecot's spec needs mariadb-devel to build, and Amazon Linux has no such
+# package. This stub provides the name and pulls in mariadb-connector-c-devel,
+# which has the headers. Dovecot's spec stays unedited, and dnf builddep still
+# checks every other build requirement.
 
 Name:           mariadb-devel-compat
 Version:        1
@@ -22,7 +20,7 @@ Requires:       mariadb-connector-c-devel
 Satisfies `BuildRequires: mariadb-devel` on Amazon Linux by mapping it onto
 mariadb-connector-c-devel, which ships the MariaDB client headers, mysql_config
 and pkgconfig(libmariadb). Contains no files. Build environment only; this
-package is never published or installed on a consumer host.
+package is never published or installed on a user's host.
 
 %files
 

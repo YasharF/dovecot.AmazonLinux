@@ -262,21 +262,20 @@ jobs:
             exit 1
           fi
 
-      # bin_path starts empty, so a compiled script there came from the
-      # delivery.
-      - name: A per-user Sieve script runs at delivery, compiled into bin_path
+      # Compiled scripts are removed first, so one found afterwards came from
+      # the delivery.
+      - name: A per-user Sieve script runs at delivery, which saves it compiled
         run: |
           docker exec -i dovecot doveadm sieve put -a -u sieve@example.com \
             verify-personal < verify/personal.sieve
-          docker exec dovecot sh -c 'rm -rf /var/vmail/example.com/sieve/sieve-bin &&
-            install -d -o vmail -g vmail /var/vmail/example.com/sieve/sieve-bin'
+          docker exec dovecot find /var/vmail/example.com/sieve -name '*.svbin' -delete
           python3 verify/lmtp-deliver.py --to sieve@example.com --marker personal-verify
           docker exec dovecot doveadm search -u sieve@example.com \
             mailbox Personal subject personal-verify | grep -q . \
             || { echo "the personal script did not file into Personal"; exit 1; }
-          docker exec dovecot find /var/vmail/example.com/sieve -name '*.svbin' -ls
-          docker exec dovecot sh -c 'ls -l /var/vmail/example.com/sieve/sieve-bin/*.svbin' \
-            || echo "::warning::LMTP did not put the compiled script in bin_path" 
+          found=$(docker exec dovecot find /var/vmail/example.com/sieve -name '*.svbin')
+          echo "compiled: ${found:-none}"
+          [ -n "$found" ] || { echo "LMTP did not save the compiled script"; exit 1; }
 
       # mta owns the sockets, as postfix would. nobody stands for every
       # other user.
@@ -302,10 +301,10 @@ jobs:
       - name: autoexpunge removes an old message when a session ends
         run: |
           count() { docker exec dovecot doveadm -f flow mailbox status \
-            -u test@example.com messages Expire; }
+            -u test@example.com messages Expire | sed -n 's/.*messages=//p'; }
           printf 'Subject: expire-verify\n\nexpire me\n' \
             | docker exec -i dovecot doveadm save -u test@example.com -m Expire
-          [ "$(count)" = messages=1 ] || { count; echo "the message was not saved into Expire"; exit 1; }
+          [ "$(count)" = 1 ] || { count; echo "the message was not saved into Expire"; exit 1; }
           sleep 5
           python3 - <<'EOF'
           import imaplib, ssl
@@ -317,7 +316,7 @@ jobs:
           m.logout()
           EOF
           for _ in $(seq 1 15); do
-            [ "$(count)" = messages=0 ] && exit 0
+            [ "$(count)" = 0 ] && exit 0
             sleep 1
           done
           count

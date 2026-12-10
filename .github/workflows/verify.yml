@@ -1,6 +1,8 @@
 name: Verify
-# Installs a Build run's RPMs in a clean container of their Amazon Linux
-# release, starts Dovecot, and tests IMAP, LMTP, Sieve and ManageSieve.
+# Installs a Build run's RPMs in clean containers of their Amazon Linux
+# release and tests them with real clients: IMAP, POP3 and submission over TLS,
+# LMTP with Sieve, ManageSieve, the sockets an MTA uses, Flatcurve search,
+# every optional module, and delivery from Postfix.
 #
 # A release passes when it passes on every architecture it was built for. A
 # failed release doesn't hold back the others.
@@ -106,7 +108,7 @@ jobs:
             --cap-add=SYS_PTRACE \
             -v "$PWD:/w" -w /w \
             "$IMAGE" ./verify/run.sh /w/rpms
-          for port in 993 24 4190; do
+          for port in 993 995 587 24 4190; do
             for i in $(seq 1 60); do
               (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && break
               if [ "$i" = 60 ]; then
@@ -199,6 +201,235 @@ jobs:
           echo "$resp" | grep -q 'verify-managesieve' \
             || { echo "PUTSCRIPT/LISTSCRIPTS did not round-trip over ManageSieve"; exit 1; }
 
+      # The runner's OpenSSL is the client, and it has the post-quantum
+      # groups.
+      - name: TLS 1.3 suites and TLS 1.2 ciphers each come from their own list
+        run: |
+          openssl version
+          check() { # expected-cipher, then s_client options
+            want=$1
+            shift
+            got=$(openssl s_client -connect 127.0.0.1:993 "$@" </dev/null 2>&1 \
+              | sed -n 's/.*Cipher is \([^ ]*\).*/\1/p' | head -1)
+            echo "offered $*: got ${got:-nothing}"
+            [ "${got:-(NONE)}" = "$want" ] || { echo "expected $want"; exit 1; }
+          }
+          check TLS_AES_256_GCM_SHA384 -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384
+          check '(NONE)' -tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256
+          check ECDHE-ECDSA-AES128-GCM-SHA256 -tls1_2 -cipher ECDHE-ECDSA-AES128-GCM-SHA256
+          check '(NONE)' -tls1_2 -cipher ECDHE-ECDSA-AES256-SHA384
+
+      - name: Hybrid post-quantum key exchange, and groups left out of the list are refused
+        run: |
+          out=$(openssl s_client -connect 127.0.0.1:993 -groups X25519MLKEM768 </dev/null 2>&1 || true)
+          echo "$out" | grep -E 'Negotiated TLS1.3 group|Cipher is' || true
+          echo "$out" | grep -q 'Negotiated TLS1.3 group: X25519MLKEM768' \
+            || { echo "did not negotiate X25519MLKEM768"; exit 1; }
+          out=$(openssl s_client -connect 127.0.0.1:993 -groups secp384r1 </dev/null 2>&1 || true)
+          if echo "$out" | grep -q 'Cipher is TLS_'; then
+            echo "secp384r1 is not in ssl_curve_list, but the handshake succeeded"
+            exit 1
+          fi
+
+      - name: Logins match any case, and filters build the home directory
+        run: |
+          docker exec dovecot doveadm auth test Test@Example.COM testpass
+          home=$(docker exec dovecot doveadm user -f home test@example.com)
+          echo "home: $home"
+          [ "$home" = /var/vmail/example.com/test ] \
+            || { echo "expected /var/vmail/example.com/test"; exit 1; }
+          docker exec dovecot test -d /var/vmail/example.com/test/Maildir \
+            || { echo "imaptest's mail is not under that home"; exit 1; }
+
+      - name: LMTP runs the Sieve after-script, which reads vnd.dovecot.environment
+        run: |
+          docker exec dovecot doveadm search -u test@example.com \
+            mailbox LmtpAfter subject lmtp-verify | grep -q . \
+            || { echo "the after-script did not file its copy into LmtpAfter"; exit 1; }
+
+      - name: LMTP subscribes the mailboxes Sieve creates, and adds no Received or Delivered-To header
+        run: |
+          subs=$(docker exec dovecot doveadm mailbox list -s -u test@example.com)
+          echo "$subs"
+          for m in LmtpSieved LmtpAfter; do
+            echo "$subs" | grep -qx "$m" || { echo "$m is not subscribed"; exit 1; }
+          done
+          hdr=$(docker exec dovecot doveadm fetch -u test@example.com hdr \
+            mailbox INBOX subject lmtp-verify)
+          echo "$hdr"
+          if echo "$hdr" | grep -qiE '^(Received|Delivered-To):'; then
+            echo "LMTP added a header it was told not to"
+            exit 1
+          fi
+
+      # bin_path starts empty, so a compiled script there came from the
+      # delivery.
+      - name: A per-user Sieve script runs at delivery, compiled into bin_path
+        run: |
+          docker exec -i dovecot doveadm sieve put -a -u sieve@example.com \
+            verify-personal < verify/personal.sieve
+          docker exec dovecot sh -c 'rm -rf /var/vmail/example.com/sieve/sieve-bin &&
+            install -d -o vmail -g vmail /var/vmail/example.com/sieve/sieve-bin'
+          python3 verify/lmtp-deliver.py --to sieve@example.com --marker personal-verify
+          docker exec dovecot doveadm search -u sieve@example.com \
+            mailbox Personal subject personal-verify | grep -q . \
+            || { echo "the personal script did not file into Personal"; exit 1; }
+          docker exec dovecot sh -c 'ls -l /var/vmail/example.com/sieve/sieve-bin/*.svbin' \
+            || { echo "LMTP did not put the compiled script in bin_path"; exit 1; }
+
+      # mta owns the sockets, as postfix would. nobody stands for every
+      # other user.
+      - name: The MTA's LMTP and auth sockets answer its user and refuse others
+        run: |
+          docker exec -u mta dovecot python3 /w/verify/lmtp-deliver.py \
+            --socket /var/spool/mta/lmtp --to test@example.com --marker lmtp-socket
+          docker exec dovecot doveadm search -u test@example.com \
+            mailbox INBOX subject lmtp-socket | grep -q . \
+            || { echo "delivered over the socket, but the message is not in INBOX"; exit 1; }
+          # Refused means the socket's permissions stopped it, not any failure.
+          refused() { "$@" 2>&1 | tee /dev/stderr | grep -q PermissionError; }
+          refused docker exec -u nobody dovecot python3 /w/verify/lmtp-deliver.py \
+            --socket /var/spool/mta/lmtp --to test@example.com --marker lmtp-nobody \
+            || { echo "a user other than mta was not refused by the LMTP socket"; exit 1; }
+          auth() { docker exec -u "$1" dovecot python3 /w/verify/auth-client.py \
+            --socket /var/spool/mta/auth --user test@example.com "${@:2}"; }
+          auth mta --password testpass --secured --expect ok
+          auth mta --password wrong --secured --expect fail
+          refused auth nobody --password testpass --secured --expect ok \
+            || { echo "a user other than mta was not refused by the auth socket"; exit 1; }
+
+      - name: autoexpunge removes an old message when a session ends
+        run: |
+          count() { docker exec dovecot doveadm -f flow mailbox status \
+            -u test@example.com messages Expire; }
+          printf 'Subject: expire-verify\n\nexpire me\n' \
+            | docker exec -i dovecot doveadm save -u test@example.com -m Expire
+          [ "$(count)" = messages=1 ] || { count; echo "the message was not saved into Expire"; exit 1; }
+          sleep 5
+          python3 - <<'EOF'
+          import imaplib, ssl
+          ctx = ssl.create_default_context()
+          ctx.check_hostname = False
+          ctx.verify_mode = ssl.CERT_NONE
+          m = imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=ctx)
+          m.login("test@example.com", "testpass")
+          m.logout()
+          EOF
+          for _ in $(seq 1 15); do
+            [ "$(count)" = messages=0 ] && exit 0
+            sleep 1
+          done
+          count
+          echo "autoexpunge left the message in Expire"
+          exit 1
+
+      - name: LIST shows the special-use flags
+        run: |
+          python3 - <<'EOF'
+          import imaplib, ssl, sys
+          ctx = ssl.create_default_context()
+          ctx.check_hostname = False
+          ctx.verify_mode = ssl.CERT_NONE
+          m = imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=ctx)
+          m.login("test@example.com", "testpass")
+          lines = [d.decode() for d in m.list()[1]]
+          m.logout()
+          print("\n".join(lines))
+          want = {"\\Drafts": "Drafts", "\\Sent": "Sent Items",
+                  "\\Trash": "Deleted Items", "\\Junk": "Junk Email"}
+          for flag, name in want.items():
+              if not any(flag in l.split(")")[0] and l.rstrip('"').endswith(name)
+                         for l in lines):
+                  sys.exit("no %s mailbox flagged %s" % (name, flag))
+          EOF
+
+      - name: POP3 over TLS
+        run: |
+          python3 - <<'EOF'
+          import poplib, ssl, sys
+          ctx = ssl.create_default_context()
+          ctx.check_hostname = False
+          ctx.verify_mode = ssl.CERT_NONE
+          p = poplib.POP3_SSL("127.0.0.1", 995, context=ctx)
+          p.user("test@example.com")
+          p.pass_("testpass")
+          count, size = p.stat()
+          print("messages:", count, "octets:", size)
+          if count < 1:
+              sys.exit("POP3 sees an empty INBOX")
+          p.retr(1)
+          p.quit()
+          EOF
+
+      # The sink stands in for the MTA that submission relays to.
+      - name: Submission relays authenticated mail
+        run: |
+          python3 verify/smtp-sink.py --dir sink --listen 127.0.0.1:2525 >sink.log 2>&1 &
+          for i in $(seq 1 10); do
+            (exec 3<>/dev/tcp/127.0.0.1/2525) 2>/dev/null && break
+            [ "$i" = 10 ] && { cat sink.log; echo "the sink never listened on 2525"; exit 1; }
+            sleep 1
+          done
+          python3 verify/smtp-send.py --port 587 --starttls \
+            --user test@example.com --password testpass \
+            --sender test@example.com --to someone@example.net --marker submission-verify
+          for _ in $(seq 1 30); do
+            grep -rqs 'marker: submission-verify' sink && exit 0
+            sleep 1
+          done
+          cat sink.log
+          echo "the relay never received the message"
+          exit 1
+
+      # A second container, with no host network, for checks that start
+      # Dovecot instances of their own.
+      - name: Start a container for isolated Dovecot instances
+        run: |
+          docker run -d --name cases -v "$PWD:/w" -w /w "$IMAGE" sleep infinity
+          docker exec cases ./verify/install.sh /w/rpms
+
+      - name: Every file in every subpackage finds its libraries
+        run: docker exec cases ./verify/check-linkage.sh 'dovecot*'
+
+      - name: The packaged configuration parses with no warnings
+        run: |
+          warnings=$(docker exec cases sh -c 'doveconf -n 2>&1 >/dev/null')
+          [ -z "$warnings" ] || { echo "$warnings"; exit 1; }
+
+      - name: Dovecot loads each optional module
+        run: docker exec cases ./verify/modules.sh
+
+      - name: Flatcurve indexes at delivery, and its filters and tokenizers work
+        run: docker exec cases ./verify/flatcurve.sh
+
+      # The newest series the Postfix repository publishes for this Amazon
+      # Linux release. A release it doesn't publish for yet is skipped, so a
+      # new Amazon Linux release doesn't wait on the other repository.
+      - name: Find the published Postfix for this Amazon Linux release
+        id: partner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISTRO: ${{ matrix.job.distro }}
+        run: |
+          repo=$(jq -r .together.repo policy.json)
+          site=$(jq -r .together.site policy.json)
+          pkg=$(jq -r .together.package policy.json)
+          files=$(gh api "repos/$repo/contents/?ref=gh-pages" --jq '.[].name')
+          name=$(printf '%s\n' "$files" | { grep -E "^$pkg-$DISTRO-[0-9.]+\.repo$" || true; } \
+            | sort -V | tail -1)
+          if [ -z "$name" ]; then
+            echo "::warning::$repo publishes no $pkg for $DISTRO, so Postfix and Dovecot aren't tested together"
+            exit 0
+          fi
+          echo "url=$site/$name" >> "$GITHUB_OUTPUT"
+          echo "testing with $site/$name"
+
+      - name: Postfix and Dovecot together
+        if: steps.partner.outputs.url != ''
+        env:
+          URL: ${{ steps.partner.outputs.url }}
+        run: docker run --rm -v "$PWD:/w" -w /w "$IMAGE" ./verify/together.sh dovecot /w/rpms "$URL"
+
       # A stalled imaptest run logs nothing, because nothing fails. wchan shows
       # whether processes wait in the kernel, such as on a lock, or run. That
       # tells a deadlock from slowness.
@@ -251,6 +482,13 @@ jobs:
       - name: dovecot log
         if: always()
         run: docker logs dovecot
+
+      - name: Isolated instance logs and the submission sink
+        if: failure()
+        run: |
+          docker exec cases sh -c 'for f in /var/log/dovecot-*.log; do echo "=== $f"; cat "$f"; done' || true
+          echo "=== sink.log"
+          cat sink.log || true
 
       - name: Mark this leg verified
         run: touch verified

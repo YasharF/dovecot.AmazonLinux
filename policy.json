@@ -19,5 +19,10 @@
       "signer": "sq",
       "srpms": "rhel/10"
     }
+  },
+  "together": {
+    "package": "postfix",
+    "repo": "YasharF/postfix.AmazonLinux",
+    "site": "https://yasharf.github.io/postfix.AmazonLinux"
   }
 }

@@ -397,9 +397,11 @@ jobs:
           [ -z "$warnings" ] || { echo "$warnings"; exit 1; }
 
       - name: Dovecot loads each optional module
+        timeout-minutes: 10
         run: docker exec cases ./verify/modules.sh
 
       - name: Flatcurve indexes at delivery, and its filters and tokenizers work
+        timeout-minutes: 10
         run: docker exec cases ./verify/flatcurve.sh
 
       # The newest series the Postfix repository publishes for this Amazon
@@ -425,6 +427,7 @@ jobs:
           echo "testing with $site/$name"
 
       - name: Postfix and Dovecot together
+        timeout-minutes: 10
         if: steps.partner.outputs.url != ''
         env:
           URL: ${{ steps.partner.outputs.url }}

@@ -44,22 +44,26 @@ userdb testfile {
 EOF
 }
 
+# Every doveadm call has a time limit, so a hung lookup fails its case
+# instead of the whole job.
+da() { timeout 20 doveadm "$@"; }
+
 # Start the instance and wait until it logs in the passwd-file user.
 start() { # case conf
-	dovecot -c "$2" || return 1
-	for _ in $(seq 1 30); do
-		doveadm -c "$2" auth test test@example.com testpass >/dev/null 2>&1 && return 0
+	timeout 20 dovecot -c "$2" || return 1
+	for _ in $(seq 1 10); do
+		da -c "$2" auth test test@example.com testpass >/dev/null 2>&1 && return 0
 		sleep 1
 	done
 	echo "dovecot-$1 never answered a login"
-	doveadm -c "$2" auth test test@example.com testpass
+	da -c "$2" auth test test@example.com testpass
 	return 1
 }
 
 stop() { # case conf
 	local pid
 	pid=$(cat "/run/dovecot-$1/master.pid" 2>/dev/null) || return 0
-	doveadm -c "$2" stop || kill "$pid"
+	da -c "$2" stop || kill "$pid"
 	for _ in $(seq 1 30); do
 		kill -0 "$pid" 2>/dev/null || return 0
 		sleep 1
@@ -85,7 +89,7 @@ mapped() { # package
 # passwd-file passdb doesn't know. Without a server, the lookup fails, and
 # only the loading matters.
 lookup_unknown() { # conf
-	timeout 30 doveadm -c "$1" auth test nosuch@example.com nopass || true
+	da -c "$1" auth test nosuch@example.com nopass || true
 }
 
 failed=()
@@ -97,7 +101,7 @@ run_case() { # case package body-function
 		base_conf "$case"
 		"conf_$case"
 	} >"$conf"
-	if ! doveconf -c "$conf" -n; then
+	if ! timeout 20 doveconf -c "$conf" -n; then
 		failed+=("$case: config refused")
 		return
 	fi
@@ -122,7 +126,7 @@ passdb sql {
 EOF
 }
 test_sqlite() { # conf package
-	doveadm -c "$1" auth test sqlite@example.com sqlitepass && mapped "$2"
+	da -c "$1" auth test sqlite@example.com sqlitepass && mapped "$2"
 }
 
 conf_mysql() {
@@ -170,7 +174,7 @@ passdb lua {
 EOF
 }
 test_lua() { # conf package
-	doveadm -c "$1" auth test lua@example.com luapass && mapped "$2"
+	da -c "$1" auth test lua@example.com luapass && mapped "$2"
 }
 
 # GSSAPI is an auth mechanism, loaded when the auth process starts. A login
@@ -200,7 +204,7 @@ EOF
 }
 test_solr() { # conf package
 	local out f
-	out=$(LD_DEBUG=files doveadm -c "$1" mailbox list -u test@example.com 2>&1) || {
+	out=$(LD_DEBUG=files da -c "$1" mailbox list -u test@example.com 2>&1) || {
 		echo "$out" | grep -v 'file=\|calling init\|calling fini' | tail -20
 		return 1
 	}

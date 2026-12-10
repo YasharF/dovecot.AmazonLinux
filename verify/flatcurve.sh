@@ -108,7 +108,7 @@ indexed() {
 # fts_autoindex: indexer-worker indexes each delivery. Nothing has searched
 # yet, so only indexer-worker can have put the messages in the index.
 for i in $(seq 1 60); do
-	stats=$(indexed 2>&1) || true
+	stats=$(indexed) || true
 	grep -q 'messages=4' <<<"$stats" && break
 	[ "$i" = 60 ] && {
 		echo "after 60s, the index doesn't hold the 4 delivered messages: $stats"
